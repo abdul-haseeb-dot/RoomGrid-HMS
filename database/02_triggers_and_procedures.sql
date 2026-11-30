@@ -611,7 +611,6 @@ $$;
 
 
 -- C. Check-Out Guest & Generate Invoice (BR9, BR11, BR13)
--- C. Check-Out Guest & Generate Invoice (BR9, BR11, BR13)
 CREATE OR REPLACE PROCEDURE sp_check_out_and_invoice(
     IN  p_reservation_id   INT,
     IN  p_employee_id      INT,
