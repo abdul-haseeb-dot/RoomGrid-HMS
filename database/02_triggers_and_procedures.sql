@@ -1,4 +1,4 @@
--- 1A. Dynamic Invoice Summary (BR12, BR14 — eliminates transitive totals)
+-- 1A. Dynamic Invoice Summary (BR12, BR14)
 CREATE OR REPLACE VIEW v_invoice_summary AS
 WITH room_totals AS (
     SELECT
@@ -59,7 +59,7 @@ JOIN totals t ON t.invoice_id = i.invoice_id
 LEFT JOIN payment_totals pt ON pt.invoice_id = i.invoice_id;
 
 
--- 1B. Role-Masked Employee Directory (BR2 — hides CNIC, salary, password_hash)
+-- 1B. Role-Masked Employee Directory (BR2)
 CREATE OR REPLACE VIEW v_employee_public AS
 SELECT
     e.employee_id,
@@ -75,7 +75,7 @@ JOIN staff_role r ON r.role_id = e.role_id
 JOIN department d ON d.department_id = e.department_id;
 
 
--- 1C. Role-Masked Guest Directory (BR2 — masks full id_number)
+-- 1C. Role-Masked Guest Directory (BR2)
 CREATE OR REPLACE VIEW v_guest_public AS
 SELECT
     guest_id,
@@ -89,7 +89,7 @@ SELECT
 FROM guest;
 
 
--- 1D. Manager Report: Current Room Occupancy & Status Overview
+-- 1D. Manager Report: Room Occupancy and Status
 CREATE OR REPLACE VIEW v_room_occupancy_report AS
 SELECT
     rt.room_type_id,
@@ -106,7 +106,8 @@ LEFT JOIN room rm ON rm.room_type_id = rt.room_type_id
 GROUP BY rt.room_type_id, rt.type_name, rt.capacity, rt.base_rate
 ORDER BY rt.room_type_id;
 
--- 1E. Manager Report: Reservations & Revenue by Booking Channel
+
+-- 1E. Manager Report: Reservations and Revenue by Booking Channel
 CREATE OR REPLACE VIEW v_channel_revenue_report AS
 SELECT
     bc.channel_id,
@@ -124,7 +125,8 @@ LEFT JOIN v_invoice_summary vis ON vis.reservation_id = r.reservation_id
 GROUP BY bc.channel_id, bc.channel_name, bc.is_online, bc.is_open
 ORDER BY bc.channel_id;
 
--- 2. TRIGGER: Block Physical Deletion of Guests & Employees (BR3)
+
+-- 2. TRIGGER: Block Physical Deletion of Guests and Employees (BR3)
 CREATE OR REPLACE FUNCTION fn_prevent_physical_delete()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -143,7 +145,8 @@ BEFORE DELETE ON employee
 FOR EACH ROW
 EXECUTE FUNCTION fn_prevent_physical_delete();
 
--- 3. TRIGGER: Channel Open, Processing Employee & Active Records (BR3, BR8, BR10)
+
+-- 3. TRIGGER: Channel Open, Processing Employee and Active Records (BR3, BR8, BR10)
 CREATE OR REPLACE FUNCTION fn_validate_reservation_channel()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -167,19 +170,16 @@ BEGIN
       FROM booking_channel
      WHERE channel_id = NEW.channel_id;
 
-    -- BR8: Reject new bookings if the online channel is closed
     IF v_channel_changed AND NOT v_is_open THEN
         RAISE EXCEPTION 'BR8 Violation: Booking channel "%" is currently closed due to high occupancy.', v_ch_name;
     END IF;
 
-    -- BR10: Online channels must have NULL employee_id; Walk-in/Phone require an employee_id
     IF v_is_online AND NEW.employee_id IS NOT NULL THEN
         RAISE EXCEPTION 'BR10 Violation: Online booking channel "%" cannot have a processing employee.', v_ch_name;
     ELSIF NOT v_is_online AND NEW.employee_id IS NULL THEN
         RAISE EXCEPTION 'BR10 Violation: Channel "%" requires a processing employee_id.', v_ch_name;
     END IF;
 
-    -- BR3: deactivated guests / employees cannot be attached to a (new) reservation
     IF v_guest_changed THEN
         SELECT is_active INTO v_guest_active FROM guest WHERE guest_id = NEW.guest_id;
         IF v_guest_active = FALSE THEN
@@ -218,7 +218,6 @@ BEGIN
       FROM reservation
      WHERE reservation_id = NEW.reservation_id;
 
-    -- Enforce overlap checks only when the target reservation is active
     IF v_status IN ('Confirmed', 'Checked-In') THEN
         PERFORM 1 FROM room WHERE room_number = NEW.room_number FOR UPDATE;
 
@@ -247,7 +246,6 @@ BEFORE INSERT OR UPDATE ON reservation_room
 FOR EACH ROW
 EXECUTE FUNCTION fn_prevent_double_booking();
 
--- Re-check overlaps if an existing reservation's dates or status change
 CREATE OR REPLACE FUNCTION fn_prevent_double_booking_on_res_update()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -291,11 +289,8 @@ EXECUTE FUNCTION fn_prevent_double_booking_on_res_update();
 
 
 -- 4B. TRIGGER: Reservation Status Transitions (BR9)
---     Allowed: Confirmed -> Checked-In | Cancelled | No-Show, and
---              Checked-In -> Checked-Out. Cancelled, No-Show and Checked-Out are final.
---     Also stamps cancelled_at automatically when a reservation is cancelled, so
---     chk_cancelled_at is satisfied even by a plain UPDATE. (BEFORE triggers run
---     before CHECK constraints are evaluated.)
+--     Confirmed -> Checked-In | Cancelled | No-Show; Checked-In -> Checked-Out.
+--     Cancelled, No-Show and Checked-Out are final.
 CREATE OR REPLACE FUNCTION fn_validate_reservation_status()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -324,26 +319,36 @@ EXECUTE FUNCTION fn_validate_reservation_status();
 
 
 -- 4C. TRIGGERS: Lock Invoiced Reservations (BR6, BR11)
---     v_invoice_summary calculates totals live from rate_applied and the stay
---     dates, so once an invoice exists those must not change or old invoices
---     would silently change too.
 CREATE OR REPLACE FUNCTION fn_protect_invoiced_reservation()
 RETURNS TRIGGER AS $$
 DECLARE
     v_invoice_id INT;
+    v_res_ids    INT[];
 BEGIN
     IF TG_TABLE_NAME = 'reservation_room' THEN
-        -- covers INSERT, UPDATE and DELETE (and a row moved between reservations)
+        IF TG_OP = 'INSERT' THEN
+            v_res_ids := ARRAY[NEW.reservation_id];
+        ELSIF TG_OP = 'DELETE' THEN
+            v_res_ids := ARRAY[OLD.reservation_id];
+        ELSE
+            IF NEW.reservation_id IS NOT DISTINCT FROM OLD.reservation_id
+           AND NEW.rate_applied   IS NOT DISTINCT FROM OLD.rate_applied THEN
+                RETURN NEW;
+            END IF;
+            v_res_ids := ARRAY[NEW.reservation_id, OLD.reservation_id];
+        END IF;
+
         SELECT invoice_id
           INTO v_invoice_id
           FROM invoice
-         WHERE reservation_id IN (NEW.reservation_id, OLD.reservation_id)
+         WHERE reservation_id = ANY (v_res_ids)
          LIMIT 1;
-    ELSE  -- reservation: only the stay dates matter
+    ELSE
         IF NEW.check_in_date  IS NOT DISTINCT FROM OLD.check_in_date
        AND NEW.check_out_date IS NOT DISTINCT FROM OLD.check_out_date THEN
             RETURN NEW;
         END IF;
+
         SELECT invoice_id INTO v_invoice_id FROM invoice WHERE reservation_id = OLD.reservation_id;
     END IF;
 
@@ -370,72 +375,71 @@ FOR EACH ROW
 EXECUTE FUNCTION fn_protect_invoiced_reservation();
 
 
-DROP TRIGGER IF EXISTS trg_check_capacity_reservation ON reservation;
-CREATE OR REPLACE TRIGGER trg_check_capacity_reservation
-AFTER UPDATE OF guest_count ON reservation
-FOR EACH ROW EXECUTE FUNCTION fn_check_reservation_capacity();
-
-DROP TRIGGER IF EXISTS trg_check_capacity_resroom ON reservation_room;
-CREATE OR REPLACE TRIGGER trg_check_capacity_resroom
-AFTER UPDATE OR DELETE ON reservation_room
-FOR EACH ROW EXECUTE FUNCTION fn_check_reservation_capacity();
-
--- 5. DEFERRED CONSTRAINT TRIGGER: Room Capacity Check (BR5, BR6)
---    Deferred to COMMIT so reservation + rooms can be inserted together
--- Standard AFTER trigger: prevents removing the last room or reducing capacity below guest_count
+-- 5. DEFERRED CONSTRAINT TRIGGERS: Room Capacity and At Least One Room (BR5, BR6)
+--    Checked at COMMIT so a reservation and its rooms can be inserted together.
 CREATE OR REPLACE FUNCTION fn_check_reservation_capacity()
 RETURNS TRIGGER AS $$
 DECLARE
+    v_res_ids        INT[];
     v_res_id         INT;
     v_guest_count    INT;
     v_total_capacity INT;
     v_room_count     INT;
 BEGIN
     IF TG_TABLE_NAME = 'reservation' THEN
-        v_res_id := NEW.reservation_id;
+        v_res_ids := ARRAY[NEW.reservation_id];
     ELSIF TG_OP = 'DELETE' THEN
-        v_res_id := OLD.reservation_id;
+        v_res_ids := ARRAY[OLD.reservation_id];
+    ELSIF TG_OP = 'UPDATE' THEN
+        v_res_ids := ARRAY[NEW.reservation_id, OLD.reservation_id];
     ELSE
-        v_res_id := NEW.reservation_id;
+        v_res_ids := ARRAY[NEW.reservation_id];
     END IF;
 
-    SELECT guest_count INTO v_guest_count
-      FROM reservation
-     WHERE reservation_id = v_res_id;
+    FOREACH v_res_id IN ARRAY v_res_ids LOOP
+        SELECT guest_count INTO v_guest_count
+          FROM reservation
+         WHERE reservation_id = v_res_id;
 
-    IF NOT FOUND THEN
-        RETURN NULL;
-    END IF;
+        IF NOT FOUND THEN
+            CONTINUE;
+        END IF;
 
-    SELECT COUNT(*), COALESCE(SUM(rt.capacity), 0)
-      INTO v_room_count, v_total_capacity
-      FROM reservation_room rr
-      JOIN room rm ON rm.room_number = rr.room_number
-      JOIN room_type rt ON rt.room_type_id = rm.room_type_id
-     WHERE rr.reservation_id = v_res_id;
+        SELECT COUNT(*), COALESCE(SUM(rt.capacity), 0)
+          INTO v_room_count, v_total_capacity
+          FROM reservation_room rr
+          JOIN room rm ON rm.room_number = rr.room_number
+          JOIN room_type rt ON rt.room_type_id = rm.room_type_id
+         WHERE rr.reservation_id = v_res_id;
 
-    IF v_room_count = 0 THEN
-        RAISE EXCEPTION 'BR6 Violation: Reservation % must include at least one room.', v_res_id;
-    END IF;
+        IF v_room_count = 0 THEN
+            RAISE EXCEPTION 'BR6 Violation: Reservation % must include at least one room.', v_res_id;
+        END IF;
 
-    IF v_guest_count > v_total_capacity THEN
-        RAISE EXCEPTION 'BR5 Violation: Guest count (%) exceeds total capacity (%) for reservation %.',
-            v_guest_count, v_total_capacity, v_res_id;
-    END IF;
+        IF v_guest_count > v_total_capacity THEN
+            RAISE EXCEPTION 'BR5 Violation: Guest count (%) exceeds total capacity (%) for reservation %.',
+                v_guest_count, v_total_capacity, v_res_id;
+        END IF;
+    END LOOP;
 
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE TRIGGER trg_check_capacity_reservation
-AFTER UPDATE OF guest_count ON reservation
+DROP TRIGGER IF EXISTS trg_check_capacity_reservation ON reservation;
+CREATE CONSTRAINT TRIGGER trg_check_capacity_reservation
+AFTER INSERT OR UPDATE OF guest_count ON reservation
+DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION fn_check_reservation_capacity();
 
-CREATE OR REPLACE TRIGGER trg_check_capacity_resroom
-AFTER UPDATE OR DELETE ON reservation_room
-FOR EACH ROW EXECUTE FUNCTION fn_check_reservation_capacity();-- 6. TRIGGERS: Check-Out Invoice, Bank Discount & Payment Cap (BR11, BR13, BR14)
+DROP TRIGGER IF EXISTS trg_check_capacity_resroom ON reservation_room;
+CREATE CONSTRAINT TRIGGER trg_check_capacity_resroom
+AFTER INSERT OR UPDATE OR DELETE ON reservation_room
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION fn_check_reservation_capacity();
 
--- BR11: Invoices can only be issued for Checked-Out reservations
+
+-- 6. TRIGGERS: Check-Out Invoice, Bank Discount and Payment Cap (BR11, BR13, BR14)
 CREATE OR REPLACE FUNCTION fn_validate_invoice_creation()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -446,7 +450,7 @@ BEGIN
       FROM reservation
      WHERE reservation_id = NEW.reservation_id;
 
-    IF v_res_status <> 'Checked-Out' THEN
+    IF v_res_status IS DISTINCT FROM 'Checked-Out' THEN
         RAISE EXCEPTION 'BR11 Violation: Invoice can only be generated after check-out (reservation % status is "%").',
             NEW.reservation_id, v_res_status;
     END IF;
@@ -461,7 +465,6 @@ FOR EACH ROW
 EXECUTE FUNCTION fn_validate_invoice_creation();
 
 
--- BR13 & BR14: Validate payment method against Bank discount & enforce total cap
 CREATE OR REPLACE FUNCTION fn_validate_payment()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -475,13 +478,11 @@ BEGIN
      WHERE invoice_id = NEW.invoice_id
        FOR UPDATE;
 
-    -- BR13: Bank discounts are valid ONLY when paid by Credit Card
     IF v_discount_source = 'Bank' AND NEW.payment_method <> 'Credit Card' THEN
         RAISE EXCEPTION 'BR13 Violation: Invoice % has a Bank discount and can only be paid by Credit Card.',
             NEW.invoice_id;
     END IF;
 
-    -- BR14: Cumulative payments cannot exceed invoice total
     SELECT total_amount
       INTO v_total_amount
       FROM v_invoice_summary
@@ -508,13 +509,6 @@ FOR EACH ROW
 EXECUTE FUNCTION fn_validate_payment();
 
 
--- BR11, BR13, BR14: Protect issued invoices
---   * An invoice can never be moved to another reservation.
---   * Once any payment exists, tax and discount are locked. This stops the total
---     from being changed underneath existing payments (BR14), and it also covers
---     the old BR13 check (switching to a Bank discount after non-card payments):
---     no payments -> nothing to conflict with; payments -> no change allowed.
---   The function keeps its original name; the trigger now fires on any UPDATE.
 CREATE OR REPLACE FUNCTION fn_validate_invoice_discount_update()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -548,15 +542,12 @@ FOR EACH ROW
 EXECUTE FUNCTION fn_validate_invoice_discount_update();
 
 
--- 7. TRIGGERS: Automatic Audit Logging & Immutability (BR16)
---    FIX: confidential columns (BR2) are no longer copied into audit_log.details,
---    because finance and audit users can read that table. For an UPDATE the log
---    only names which confidential columns changed, never their values.
---    FIX: every table except audit_log itself is now audited (BR16).
+-- 7. TRIGGERS: Automatic Audit Logging and Immutability (BR16)
+--    Confidential columns (BR2) are never copied into audit_log.details.
 CREATE OR REPLACE FUNCTION fn_write_audit_log()
 RETURNS TRIGGER AS $$
 DECLARE
-    v_emp_id    INT := NULL;
+    v_emp_id    INT := NULLIF(current_setting('app.employee_id', TRUE), '')::INT;
     v_action    VARCHAR(10);
     v_record_id VARCHAR(20);
     v_details   TEXT;
@@ -574,8 +565,8 @@ BEGIN
             v_details := 'Deactivated guest ID ' || v_record_id;
         ELSE
             v_details := 'Guest: ' || NEW.full_name || ', loyalty=' || NEW.loyalty_status;
-            IF TG_OP = 'UPDATE' AND NEW.id_number <> OLD.id_number THEN
-                v_details := v_details || ' [confidential column changed: id_number]';
+            IF TG_OP = 'UPDATE' AND (NEW.id_number <> OLD.id_number OR NEW.id_type <> OLD.id_type) THEN
+                v_details := v_details || ' [confidential columns changed]';
             END IF;
         END IF;
 
@@ -593,7 +584,7 @@ BEGIN
 
     ELSIF TG_TABLE_NAME = 'reservation' THEN
         v_record_id := NEW.reservation_id::TEXT;
-        v_emp_id    := NEW.employee_id;
+        v_emp_id    := COALESCE(v_emp_id, NEW.employee_id);
         v_details   := 'Reservation status=' || NEW.status || ', dates=' || NEW.check_in_date || ' to ' || NEW.check_out_date;
 
     ELSIF TG_TABLE_NAME = 'invoice' THEN
@@ -668,7 +659,6 @@ CREATE OR REPLACE TRIGGER trg_audit_booking_channel
 AFTER INSERT OR UPDATE ON booking_channel
 FOR EACH ROW EXECUTE FUNCTION fn_write_audit_log();
 
--- Added: the remaining tables (BR16: every insert/update of sensitive data)
 CREATE OR REPLACE TRIGGER trg_audit_room
 AFTER INSERT OR UPDATE ON room
 FOR EACH ROW EXECUTE FUNCTION fn_write_audit_log();
@@ -693,7 +683,6 @@ CREATE OR REPLACE TRIGGER trg_audit_department
 AFTER INSERT OR UPDATE ON department
 FOR EACH ROW EXECUTE FUNCTION fn_write_audit_log();
 
--- Enforce immutability of audit_log (BR16)
 CREATE OR REPLACE FUNCTION fn_protect_audit_log()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -706,11 +695,38 @@ BEFORE UPDATE OR DELETE ON audit_log
 FOR EACH ROW
 EXECUTE FUNCTION fn_protect_audit_log();
 
+
 -- 8. STORED PROCEDURES
 
--- 0. Helper: identify the acting employee for the audit trigger
---    Rejects unknown or deactivated employees (BR3). NULL means an online/system
---    action and clears any identity left over from earlier in the transaction.
+-- 0. Helper: identify the acting employee for the audit trigger.
+--    Rejects unknown or deactivated employees (BR3). NULL means an online or
+--    system action and clears any identity left over earlier in the transaction.
+CREATE OR REPLACE FUNCTION fn_set_acting_employee(p_employee_id INT)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_active BOOLEAN;
+BEGIN
+    IF p_employee_id IS NULL THEN
+        PERFORM set_config('app.employee_id', '', TRUE);
+        RETURN;
+    END IF;
+
+    SELECT is_active INTO v_active FROM employee WHERE employee_id = p_employee_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Employee % does not exist.', p_employee_id;
+    END IF;
+
+    IF v_active = FALSE THEN
+        RAISE EXCEPTION 'BR3 Violation: Employee % is deactivated and cannot perform actions.', p_employee_id;
+    END IF;
+
+    PERFORM set_config('app.employee_id', p_employee_id::TEXT, TRUE);
+END;
+$$;
+
 
 -- A1. Create Reservation with its primary room (BR4, BR5, BR6)
 CREATE OR REPLACE PROCEDURE sp_create_reservation(
@@ -730,6 +746,8 @@ DECLARE
     v_capacity    INT;
     v_room_status VARCHAR(15);
 BEGIN
+    PERFORM fn_set_acting_employee(p_employee_id);
+
     IF p_room_number IS NULL THEN
         RAISE EXCEPTION 'BR6 Violation: A room number must be provided.';
     END IF;
@@ -771,7 +789,7 @@ END;
 $$;
 
 
--- A2. Add an extra room to an existing reservation (for multi-room bookings)
+-- A2. Add an extra room to an existing reservation (multi-room bookings)
 CREATE OR REPLACE PROCEDURE sp_add_reservation_room(
     IN p_reservation_id INT,
     IN p_room_number    VARCHAR(10)
@@ -781,7 +799,23 @@ AS $$
 DECLARE
     v_base_rate   DECIMAL(10,2);
     v_room_status VARCHAR(15);
+    v_res_status  VARCHAR(15);
 BEGIN
+    SELECT status
+      INTO v_res_status
+      FROM reservation
+     WHERE reservation_id = p_reservation_id
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Reservation % does not exist.', p_reservation_id;
+    END IF;
+
+    IF v_res_status <> 'Confirmed' THEN
+        RAISE EXCEPTION 'BR9 Violation: Rooms can only be added to a Confirmed reservation (reservation % is "%").',
+            p_reservation_id, v_res_status;
+    END IF;
+
     SELECT rt.base_rate, rm.status
       INTO v_base_rate, v_room_status
       FROM room rm
@@ -800,7 +834,9 @@ BEGIN
     VALUES (p_reservation_id, p_room_number, v_base_rate);
 END;
 $$;
--- B. Check-In Guest (records trip details & marks rooms Occupied — BR4, BR9)
+
+
+-- B. Check-In Guest (BR4, BR9)
 CREATE OR REPLACE PROCEDURE sp_check_in(
     IN p_reservation_id INT,
     IN p_employee_id    INT,
@@ -816,6 +852,7 @@ DECLARE
     v_unready_room VARCHAR(10);
     v_unready_stat VARCHAR(15);
 BEGIN
+    PERFORM fn_set_acting_employee(p_employee_id);
 
     SELECT status, check_in_date, check_out_date
       INTO v_status, v_check_in, v_check_out
@@ -835,7 +872,6 @@ BEGIN
         RAISE EXCEPTION 'BR9 Violation: Arriving-from and destination must be recorded at check-in.';
     END IF;
 
-    -- Lock the rooms (fixed order) so a concurrent check-in cannot slip past the status check
     PERFORM 1
        FROM room
       WHERE room_number IN (SELECT room_number
@@ -844,7 +880,6 @@ BEGIN
       ORDER BY room_number
         FOR UPDATE;
 
-    -- Ensure all assigned rooms are 'Available' before check-in
     SELECT rm.room_number, rm.status
       INTO v_unready_room, v_unready_stat
       FROM reservation_room rr
@@ -860,8 +895,8 @@ BEGIN
 
     UPDATE reservation
        SET status        = 'Checked-In',
-           arriving_from = p_arriving_from,
-           destination   = p_destination
+           arriving_from = btrim(p_arriving_from),
+           destination   = btrim(p_destination)
      WHERE reservation_id = p_reservation_id
        AND status = 'Confirmed';
 
@@ -880,7 +915,7 @@ END;
 $$;
 
 
--- C. Check-Out Guest & Generate Invoice (BR9, BR11, BR13)
+-- C. Check-Out Guest and Generate Invoice (BR9, BR11, BR13)
 CREATE OR REPLACE PROCEDURE sp_check_out_and_invoice(
     IN  p_reservation_id   INT,
     IN  p_employee_id      INT,
@@ -892,7 +927,8 @@ CREATE OR REPLACE PROCEDURE sp_check_out_and_invoice(
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    
+    PERFORM fn_set_acting_employee(p_employee_id);
+
     UPDATE reservation
        SET status = 'Checked-Out'
      WHERE reservation_id = p_reservation_id
@@ -902,7 +938,6 @@ BEGIN
         RAISE EXCEPTION 'Reservation % cannot be checked out (must be Checked-In).', p_reservation_id;
     END IF;
 
-    -- Transition rooms to Cleaning
     UPDATE room
        SET status = 'Cleaning'
      WHERE room_number IN (
@@ -933,7 +968,8 @@ AS $$
 DECLARE
     v_role VARCHAR(30);
 BEGIN
-  
+    PERFORM fn_set_acting_employee(p_employee_id);
+
     IF p_employee_id IS NOT NULL THEN
         SELECT sr.role_name
           INTO v_role
@@ -941,7 +977,7 @@ BEGIN
           JOIN staff_role sr ON sr.role_id = e.role_id
          WHERE e.employee_id = p_employee_id;
 
-        IF v_role <> 'Manager' THEN
+        IF v_role IS DISTINCT FROM 'Manager' THEN
             RAISE EXCEPTION 'BR8 Violation: Only a Manager can close or reopen online booking channels.';
         END IF;
     END IF;
@@ -959,9 +995,6 @@ $$;
 
 
 -- E. Close Online Channels When No Room Is Free (BR8)
---    BR8 says the online channels are closed when no room is available for the
---    requested dates. Call this after a booking, or from a scheduled job, with
---    p_employee_id = NULL (system action). A Manager reopens with procedure D.
 CREATE OR REPLACE PROCEDURE sp_close_online_channels_if_full(
     IN p_check_in    DATE,
     IN p_check_out   DATE,
@@ -972,6 +1005,8 @@ AS $$
 DECLARE
     v_free_rooms INT;
 BEGIN
+    PERFORM fn_set_acting_employee(p_employee_id);
+
     IF p_check_in IS NULL OR p_check_out IS NULL OR p_check_out <= p_check_in THEN
         RAISE EXCEPTION 'Check-out date must be after check-in date.';
     END IF;
@@ -1003,7 +1038,6 @@ $$;
 
 
 -- F. Cancel Reservation (BR9)
---    p_employee_id may be NULL for a cancellation made online by the guest.
 CREATE OR REPLACE PROCEDURE sp_cancel_reservation(
     IN p_reservation_id INT,
     IN p_employee_id    INT DEFAULT NULL
@@ -1011,6 +1045,7 @@ CREATE OR REPLACE PROCEDURE sp_cancel_reservation(
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    PERFORM fn_set_acting_employee(p_employee_id);
 
     UPDATE reservation
        SET status       = 'Cancelled',
@@ -1026,7 +1061,6 @@ $$;
 
 
 -- G. Mark No-Show (BR9)
---    Only possible once the check-in date has arrived.
 CREATE OR REPLACE PROCEDURE sp_mark_no_show(
     IN p_reservation_id INT,
     IN p_employee_id    INT
@@ -1034,6 +1068,7 @@ CREATE OR REPLACE PROCEDURE sp_mark_no_show(
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    PERFORM fn_set_acting_employee(p_employee_id);
 
     UPDATE reservation
        SET status = 'No-Show'
@@ -1050,8 +1085,6 @@ $$;
 
 
 -- H. Change Room Status (BR4)
---    Housekeeping/maintenance changes (e.g. Cleaning -> Available). 'Occupied' is
---    only ever set by check-in, and an Occupied room is only released by check-out.
 CREATE OR REPLACE PROCEDURE sp_set_room_status(
     IN p_room_number VARCHAR(10),
     IN p_status      VARCHAR(15),
@@ -1062,7 +1095,8 @@ AS $$
 DECLARE
     v_current VARCHAR(15);
 BEGIN
-   
+    PERFORM fn_set_acting_employee(p_employee_id);
+
     IF p_status IS NULL OR p_status NOT IN ('Available', 'Cleaning', 'Maintenance') THEN
         RAISE EXCEPTION 'BR4 Violation: Status must be Available, Cleaning or Maintenance ("Occupied" is set only by check-in).';
     END IF;
