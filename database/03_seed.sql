@@ -1,24 +1,3 @@
--- =====================================================================
--- Hotel Management System: sample data
--- Run AFTER 01_schema.sql and 02_triggers_and_procedures.sql, on EMPTY tables
--- (run 04_clear_data.sql first if the database already holds data).
---
--- The whole script is one transaction: it either loads completely or not at all.
--- All data goes through the real triggers, so the audit log fills up exactly as
--- it would in production and every business rule is checked while loading.
---
--- Dates are relative to the day you run it (past stays, guests in-house today,
--- and future bookings), so the reports always look current. Randomness is seeded,
--- so two runs on the same day produce the same data.
---
--- Rough size: 25 employees, 70 rooms, 189 guests, ~2,400 reservations with their
--- invoices and payments, ~1,000 attendance rows, and ~10,000 audit rows created
--- by the triggers along the way.
--- Password hashes are placeholders that only look like bcrypt: they are not real
--- hashes of any password (real hashing belongs in the application).
--- Tax rates are illustrative, not official figures.
--- =====================================================================
-
 BEGIN;
 
 -- Safety guard: refuse to run on top of existing data
