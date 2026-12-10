@@ -717,7 +717,7 @@ EXECUTE FUNCTION fn_protect_audit_log();
 
 -- 8. STORED PROCEDURES
 
--- 0. Helper: identify the acting employee for the audit trigger  [added]
+-- 0. Helper: identify the acting employee for the audit trigger
 --    Rejects unknown or deactivated employees (BR3). NULL means an online/system
 --    action and clears any identity left over from earlier in the transaction.
 CREATE OR REPLACE FUNCTION fn_set_session_employee(p_employee_id INT)
