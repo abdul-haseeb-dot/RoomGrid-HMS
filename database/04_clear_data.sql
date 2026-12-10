@@ -17,10 +17,6 @@
 
 BEGIN;
 
-ALTER TABLE guest     DISABLE TRIGGER trg_prevent_truncate_guest;
-ALTER TABLE employee  DISABLE TRIGGER trg_prevent_truncate_employee;
-ALTER TABLE audit_log DISABLE TRIGGER trg_protect_audit_log_truncate;
-
 -- One statement lists every table, so the foreign keys between them do not
 -- block it and CASCADE is not needed. RESTART IDENTITY resets all SERIAL ids.
 TRUNCATE TABLE
@@ -38,9 +34,5 @@ TRUNCATE TABLE
     department,
     staff_role
 RESTART IDENTITY;
-
-ALTER TABLE guest     ENABLE TRIGGER trg_prevent_truncate_guest;
-ALTER TABLE employee  ENABLE TRIGGER trg_prevent_truncate_employee;
-ALTER TABLE audit_log ENABLE TRIGGER trg_protect_audit_log_truncate;
 
 COMMIT;
