@@ -32,9 +32,21 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
       api.getRoomsOverview(),
     ]);
     setReservations(resList);
-    setGuests(guestList.filter((g) => g.is_active));
+    const activeGuests = guestList.filter((g) => g.is_active);
+    setGuests(activeGuests);
     setChannels(roomData.channels);
-    if (guestList.length && !guestId) setGuestId(guestList[0].guest_id);
+    if (activeGuests.length && !activeGuests.some((g) => g.guest_id === guestId)) setGuestId(activeGuests[0].guest_id);
+  };
+
+  const loadAvailableRooms = async () => {
+    if (!checkInDate || !checkOutDate || checkOutDate <= checkInDate) {
+      setAvailableRooms([]);
+      setSelectedRooms([]);
+      return;
+    }
+    const rooms = await api.getAvailableRooms(checkInDate, checkOutDate);
+    setAvailableRooms(rooms);
+    setSelectedRooms((prev) => prev.filter((num) => rooms.some((r) => r.room_number === num)));
   };
 
   useEffect(() => {
@@ -42,9 +54,7 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
   }, [statusFilter]);
 
   useEffect(() => {
-    if (checkInDate && checkOutDate && checkOutDate > checkInDate) {
-      api.getAvailableRooms(checkInDate, checkOutDate).then(setAvailableRooms);
-    }
+    loadAvailableRooms();
   }, [checkInDate, checkOutDate]);
 
   const toggleRoom = (roomNum: string) => {
@@ -69,7 +79,7 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
       });
       setFeedback(`Reservation #${res.reservation_id} created via sp_create_reservation.`);
       setSelectedRooms([]);
-      await loadAll();
+      await Promise.all([loadAll(), loadAvailableRooms()]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -83,7 +93,7 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
     try {
       await api.checkIn(id, currentUser.employee_id, arrivingFrom, destination);
       setFeedback(`Reservation #${id} checked in.`);
-      await loadAll();
+      await Promise.all([loadAll(), loadAvailableRooms()]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -93,18 +103,25 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
     const taxStr = window.prompt('Tax % (default 15):', '15');
     if (taxStr === null) return;
     const discSource = window.prompt('Discount source (Marketing, Government, Bank, Loyalty, or blank):', '');
-    const discPct = discSource ? window.prompt('Discount %:', '10') : '0';
+    if (discSource === null) return;
+    const trimmedSource = discSource.trim();
+    let discPct = 0;
+    if (trimmedSource) {
+      const discPctStr = window.prompt('Discount %:', '10');
+      if (discPctStr === null) return;
+      discPct = Number(discPctStr || 0);
+    }
     setError(null);
     try {
       const res = await api.checkOut(
         id,
         currentUser.employee_id,
         Number(taxStr || 15),
-        discSource || undefined,
-        Number(discPct || 0)
+        trimmedSource || undefined,
+        discPct
       );
       setFeedback(`Checked out reservation #${id}. Invoice #${res.invoice_id} generated.`);
-      await loadAll();
+      await Promise.all([loadAll(), loadAvailableRooms()]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -115,7 +132,7 @@ export const ReservationsPage: React.FC<Props> = ({ currentUser }) => {
     try {
       await api.cancelReservation(id, currentUser.employee_id);
       setFeedback(`Reservation #${id} cancelled.`);
-      await loadAll();
+      await Promise.all([loadAll(), loadAvailableRooms()]);
     } catch (err) {
       setError((err as Error).message);
     }

@@ -315,9 +315,12 @@ export const api = {
     check_out_date: string;
     guest_count: number;
     room_numbers: string[];
-  }) {
+  }): Promise<{ reservation_id: number }> {
     try {
-      return await request('/reservations', { method: 'POST', body: JSON.stringify(payload) });
+      return await request<{ reservation_id: number }>('/reservations', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
     } catch (err) {
       if (!useMockMode && (err as Error).message !== 'MOCK_MODE' && !String(err).includes('Failed to fetch')) {
         throw err;
@@ -376,9 +379,9 @@ export const api = {
     tax_percent: number,
     discount_source?: string,
     discount_percent?: number
-  ) {
+  ): Promise<{ invoice_id: number; message?: string }> {
     try {
-      return await request(`/reservations/${id}/check-out`, {
+      return await request<{ invoice_id: number; message?: string }>(`/reservations/${id}/check-out`, {
         method: 'POST',
         body: JSON.stringify({ employee_id, tax_percent, discount_source, discount_percent }),
       });

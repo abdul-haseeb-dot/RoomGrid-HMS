@@ -28,14 +28,14 @@ function inferShiftAndStatus(now = new Date()) {
 router.get('/', async (req, res, next) => {
   try {
     const { date, employee_id, status } = req.query;
-    const targetDate = date || new Date().toISOString().slice(0, 10);
+    const targetDate = date || new Date().toLocaleDateString('en-CA');
 
     const summaryRes = await pool.query(
       `SELECT
-         (SELECT COUNT(*) FROM employee WHERE is_active = TRUE)::INT AS total_employees,
-         COUNT(*) FILTER (WHERE a.status = 'Present')::INT AS present_today,
-         COUNT(*) FILTER (WHERE a.status = 'Late')::INT AS late_today,
-         COUNT(*) FILTER (WHERE a.status = 'Absent')::INT AS absent_today
+         CAST((SELECT COUNT(*) FROM employee WHERE is_active = TRUE) AS INT) AS total_employees,
+         CAST(COALESCE(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END), 0) AS INT) AS present_today,
+         CAST(COALESCE(SUM(CASE WHEN a.status = 'Late'    THEN 1 ELSE 0 END), 0) AS INT) AS late_today,  
+         CAST(COALESCE(SUM(CASE WHEN a.status = 'Absent'  THEN 1 ELSE 0 END), 0) AS INT) AS absent_today
        FROM attendance a
        WHERE a.work_date = $1`,
       [targetDate]
@@ -81,7 +81,7 @@ router.post('/clock-in', async (req, res, next) => {
   try {
     const { employee_id } = req.body;
     const now = new Date();
-    const workDate = now.toISOString().slice(0, 10);
+    const workDate = now.toLocaleDateString('en-CA');
     const { shift_type, status } = inferShiftAndStatus(now);
 
     const { rows } = await pool.query(
@@ -101,7 +101,7 @@ router.post('/clock-out', async (req, res, next) => {
   try {
     const { employee_id } = req.body;
     const now = new Date();
-    const workDate = now.toISOString().slice(0, 10);
+    const workDate = now.toLocaleDateString('en-CA');
 
     const { rows } = await pool.query(
       `UPDATE attendance

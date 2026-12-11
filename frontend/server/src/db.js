@@ -1,5 +1,8 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 require('dotenv').config();
+
+// Keep PostgreSQL DATE (OID 1082) as 'YYYY-MM-DD' instead of converting to UTC Date
+types.setTypeParser(1082, (val) => val);
 
 const pool = new Pool({
   host: process.env.PGHOST || 'localhost',

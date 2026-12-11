@@ -19,7 +19,7 @@ export const AttendancePage: React.FC<Props> = ({ currentUser }) => {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const today = now.toISOString().slice(0, 10);
+  const today = now.toLocaleDateString('en-CA');
 
   const loadData = async () => {
     const res = await api.getAttendance({
